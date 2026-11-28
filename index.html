@@ -177,6 +177,11 @@ textarea{resize:vertical;line-height:1.6}
   box-shadow:0 10px 24px rgba(110,168,255,.32)}
 .btns button.danger{color:#ff9b9b;border-color:rgba(255,120,120,.28);background:rgba(255,90,90,.09)}
 .hint{color:var(--dim);font-size:11.5px;line-height:1.7;margin-top:8px}
+.toast{position:fixed;left:50%;bottom:96px;transform:translate(-50%,14px);z-index:99;
+  padding:11px 18px;border-radius:14px;font-size:12.5px;color:#eaf1ff;pointer-events:none;
+  background:rgba(28,40,62,.94);border:1px solid var(--line);box-shadow:0 12px 30px rgba(0,0,0,.45);
+  opacity:0;transition:opacity .22s ease,transform .22s ease;backdrop-filter:blur(10px)}
+.toast.show{opacity:1;transform:translate(-50%,0)}
 
 /* 窄屏：列太窄放不下时间，收起来只留课名和地点 */
 @media (max-width:440px){
@@ -218,6 +223,7 @@ textarea{resize:vertical;line-height:1.6}
 <div class="sheet" id="detailSheet"><div class="mask"></div><div class="card" id="detailCard"></div></div>
 <div class="sheet" id="editSheet"><div class="mask"></div><div class="card" id="editCard"></div></div>
 <div class="sheet" id="setSheet"><div class="mask"></div><div class="card" id="setCard"></div></div>
+<div class="sheet" id="impSheet"><div class="mask"></div><div class="card" id="impCard"></div></div>
 
 <script>
 (function(){
@@ -446,7 +452,7 @@ document.getElementById("editBtn").onclick = function(){
 var detailSheet = document.getElementById("detailSheet");
 var detailCard = document.getElementById("detailCard");
 function closeAll(){
-  ["detailSheet","editSheet","setSheet"].forEach(function(id){
+  ["detailSheet","editSheet","setSheet","impSheet"].forEach(function(id){
     document.getElementById(id).classList.remove("open");
   });
 }
@@ -612,9 +618,11 @@ document.getElementById("setBtn").onclick = function(){
     '<div class="field"><label>每节时间（一行一节）</label><textarea id="sSections" rows="' + Math.max(6, state.sections.length) + '">' + esc(secText) + "</textarea></div>" +
     '<div class="hint">改完点保存，周次会跟着日期自动算。数据只在这台设备上。</div>' +
     '<div class="btns"><button class="primary" id="sSave">保存</button><button id="sClose">取消</button></div>' +
+    '<div class="btns"><button id="sImport">导入 / 导出课表</button></div>' +
     '<div class="btns"><button id="sReset">恢复原始课表</button></div>';
   setSheet.classList.add("open");
   document.getElementById("sClose").onclick = closeAll;
+  document.getElementById("sImport").onclick = function(){ closeAll(); openImport(); };
   document.getElementById("sSave").onclick = function(){
     state.termStart = document.getElementById("sStart").value || state.termStart;
     state.totalWeeks = Math.max(1, Math.min(30, +document.getElementById("sWeeks").value || 20));
@@ -636,6 +644,87 @@ document.getElementById("setBtn").onclick = function(){
   };
 };
 
+/* ---------- 导入 / 导出 ---------- */
+var impCard = document.getElementById("impCard");
+var DAYIDX = { "一":1,"二":2,"三":3,"四":4,"五":5,"六":6,"日":7,"天":7,
+               "1":1,"2":2,"3":3,"4":4,"5":5,"6":6,"7":7 };
+
+function courseToLine(c){
+  var t = c.day > 0 ? DAYS[c.day - 1] + " " + c.start + "-" + c.end : "补充";
+  var w = c.wm === "odd" ? "单周" : c.wm === "even" ? "双周" :
+          c.wm === "all" ? "每周" : (c.wf + "-" + c.wt + "周");
+  return [t, c.name, c.teacher || "", c.place || "", w].join(" | ");
+}
+function exportText(){ return state.courses.map(courseToLine).join("\n"); }
+
+function parseText(text){
+  var out = [], bad = [], maxSec = sectCount();
+  String(text || "").split(/\r?\n/).forEach(function(raw, i){
+    var ln = raw.trim();
+    if(!ln || ln.charAt(0) === "#") return;
+    var f = ln.split("|").map(function(x){ return x.trim(); });
+    if(f.length < 2 || !f[1]){ bad.push(i + 1); return; }
+
+    var tf = f[0] || "", day = 0, st = 0, en = 0;
+    if(!/补充|无|不排|待定/.test(tf)){
+      var dm = tf.match(/(?:周|星期|礼拜)\s*([一二三四五六日天1-7])/);
+      if(dm) day = DAYIDX[dm[1]] || 0;
+      var rm = tf.match(/(\d{1,2})\s*[-–~到至]\s*(\d{1,2})/);
+      if(rm){ st = +rm[1]; en = +rm[2]; }
+      else { var sm = tf.match(/(\d{1,2})/); if(sm){ st = en = +sm[1]; } }
+    }
+    if(day > 0){
+      if(!st){ bad.push(i + 1); return; }
+      st = Math.max(1, Math.min(maxSec, st));
+      en = Math.max(st, Math.min(maxSec, en || st));
+    }else{ st = en = 0; day = 0; }
+
+    var wt = f[4] || "", wm = "all", wf = 1, wts = state.totalWeeks;
+    var wr = wt.match(/(\d{1,2})\s*[-–~到至]\s*(\d{1,2})/);
+    if(/单/.test(wt)) wm = "odd";
+    else if(/双/.test(wt)) wm = "even";
+    else if(wr){ wm = "range"; wf = +wr[1]; wts = +wr[2]; }
+    else if(/(\d{1,2})\s*周/.test(wt)){ var sw = wt.match(/(\d{1,2})\s*周/); wm = "range"; wf = wts = +sw[1]; }
+
+    out.push({ id: uid(), name: f[1], teacher: f[2] || "", place: f[3] || "",
+               day: day, start: st, end: en, wm: wm, wf: wf, wt: wts });
+  });
+  return { courses: out, bad: bad };
+}
+
+var toastEl = document.createElement("div");
+toastEl.className = "toast";
+document.body.appendChild(toastEl);
+var toastTimer = 0;
+function toast(msg){
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ toastEl.classList.remove("show"); }, 2200);
+}
+
+function openImport(){
+  impCard.innerHTML =
+    "<h3>导入 / 导出课表</h3>" +
+    "<div class='sub'>一行一门课，用 | 分成五段：时间 | 课名 | 老师 | 地点 | 周次</div>" +
+    '<textarea id="iText" rows="14" spellcheck="false" autocapitalize="off">' + esc(exportText()) + "</textarea>" +
+    '<div class="hint">上面的文字就是你现在这张表，改完点导入会整张替换。<br>' +
+    "时间：「周一 1-2」，没排时间的写「补充」；<br>" +
+    "周次：「1-16周」「单周」「双周」「每周」，不写就是每周。</div>" +
+    '<div class="btns"><button class="primary" id="iGo">导入</button>' +
+    '<button id="iClose">取消</button></div>';
+  document.getElementById("impSheet").classList.add("open");
+  document.getElementById("iClose").onclick = closeAll;
+  document.getElementById("iGo").onclick = function(){
+    var r = parseText(document.getElementById("iText").value);
+    if(!r.courses.length){ toast("一行都没看懂，检查一下 | 分隔"); return; }
+    state.courses = r.courses;
+    state.curWeek = Math.min(Math.max(currentWeekNo(), 1), state.totalWeeks);
+    save(); closeAll(); render();
+    toast(r.bad.length ? "导入 " + r.courses.length + " 门，第 " + r.bad.join("、") + " 行跳过"
+                       : "已导入 " + r.courses.length + " 门课");
+  };
+}
 /* ---------- 启动 ---------- */
 state.curWeek = Math.min(Math.max(currentWeekNo(), 1), state.totalWeeks);
 render();
